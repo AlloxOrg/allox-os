@@ -120,6 +120,7 @@ class WorkspaceFeatureContext:
     executions: Any
     cgroups: Any
     management_mutation_abi: int = 1
+    prepare_execution: Callable[[str, str], ExecutionContribution] | None = None
 
 
 class WorkspaceFeature(Protocol):

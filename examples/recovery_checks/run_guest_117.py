@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path("/data/hy/Allox/recovery-checks-20261112")
 FIXTURES = Path("/data/hy/Allox/joint-rollback-kata-btrfs-20261110")
+EXTRA_CAPABILITIES: tuple[str, ...] = ()
 
 
 def command(*args, **kwargs):
@@ -40,6 +41,7 @@ def main():
             "--annotation", "io.katacontainers.config_path={}".format(run / "kata.toml"),
             "--cpuset-cpus", cpus, "--cgroupns", "host", "--network", "none",
             "--cap-add", "SYS_ADMIN", "--cap-add", "SYS_PTRACE", "--cap-add", "MKNOD",
+            *(arg for cap in EXTRA_CAPABILITIES for arg in ("--cap-add", cap)),
             "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
             "--device-cgroup-rule", "b 7:* rwm", "--device-cgroup-rule", "c 10:237 rwm",
             "--shm-size", "1g", "-v", "{}:/experiment:ro".format(ROOT),

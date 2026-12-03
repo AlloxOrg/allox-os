@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "allox-session-services"
+version = "0.1.0"
+description = "Opt-in checkpoint-bound restart of an isolated Allox Session service"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["allox-os>=0.1.0", "allox-recovery-checks>=0.1.0", "allox-session-network>=0.1.0"]
+
+[project.entry-points."allox.workspace_features"]
+session-services = "allox_session_services.plugin:SessionServicesFeature"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/allox_session_services"]

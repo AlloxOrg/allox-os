@@ -40,6 +40,7 @@ def build_bwrap_argv(
     mounts: tuple[SandboxMount, ...] = (),
     launch_barrier: bool = False,
     run_id: str | None = None,
+    read_only_service: bool = False,
 ) -> list[str]:
     """Expose only one Agent shared area and one child Session workspace."""
     validate_id("agent", agent_id)
@@ -86,12 +87,12 @@ def build_bwrap_argv(
         "/dev",
         "--proc",
         "/proc",
-        "--bind",
+        "--ro-bind" if read_only_service else "--bind",
         workspace_path,
         "/workspace",
         "--dir",
         "/agent",
-        "--bind",
+        "--ro-bind" if read_only_service else "--bind",
         agent_shared_path,
         "/agent/shared",
         "--tmpfs",
@@ -132,6 +133,13 @@ def build_bwrap_argv(
             mount.source,
             mount.target,
         ])
+    if read_only_service:
+        if launch_barrier or mounts:
+            raise WorkspaceError("read-only service does not accept an execution barrier or extra mounts")
+        return [
+            *argv, "--chdir", "/workspace", "--", "/usr/bin/env", "-i", "--",
+            *(f"{key}={value}" for key, value in agent_environment.items()), *command,
+        ]
     argv.extend(
         [
             "--chdir",

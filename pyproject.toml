@@ -63,6 +63,7 @@ include = [
     "plugins/agent-monitor/src",
     "plugins/trace-correlation/src",
     "plugins/recovery-checks/src",
+    "plugins/session-services/src",
 ]
 extraPaths = [
     "src",
@@ -72,6 +73,7 @@ extraPaths = [
     "plugins/agent-monitor/src",
     "plugins/trace-correlation/src",
     "plugins/recovery-checks/src",
+    "plugins/session-services/src",
 ]
 
 [tool.pytest.ini_options]
@@ -85,4 +87,5 @@ pythonpath = [
     "plugins/system-effects/src",
     "plugins/trace-correlation/src",
     "plugins/recovery-checks/src",
+    "plugins/session-services/src",
 ]

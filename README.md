@@ -122,6 +122,13 @@ Core wheel 中不包含 eBPF adapter、bootstrap、内核配置或 collector 源
 设计、RPC、capability 要求和当前限制见
 [Session 网络隔离](docs/development/session-networking.md)。
 
+### 可选插件：Session 服务恢复
+
+启用 `allox-session-services` 后，checkpoint 可以同时保存一个显式登记的 Session
+服务定义。回退会停掉旧服务、恢复并校验工作区，再从恢复后的配置重启服务。只有
+目标 HTTP 服务通过就绪检查后，才允许 Agent 继续执行。不支持热重载。
+见[配置与限制](plugins/session-services/README.md)。
+
 ### 可选插件：Linux/eBPF 系统效果观测
 
 安装 `allox-system-effects` 并显式配置 Observer 后，每次受管理执行会在 Agent 真正开始前

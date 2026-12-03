@@ -222,6 +222,7 @@ class WorkspaceService:
         session_memory: bool = False,
         correlation_config: dict[str, Any] | None = None,
         recovery_checks_config: dict[str, Any] | None = None,
+        service_recovery_root: Path | None = None,
         system_effects_config: dict[str, Any] | None = None,
         process_service_factory=None,
         feature_factories=None,
@@ -242,7 +243,18 @@ class WorkspaceService:
         if not isinstance(kill_session_processes_on_rollback, bool):
             raise WorkspaceError("kill_session_processes_on_rollback must be a boolean")
         self.kill_session_processes_on_rollback = kill_session_processes_on_rollback
+        self.service_recovery_enabled = service_recovery_root is not None
         feature_specs = []
+        if self.service_recovery_enabled:
+            if (session_network != "isolated" or recovery_checks_config is None
+                    or not session_memory):
+                raise WorkspaceError(
+                    "session service recovery requires isolated Session networking, "
+                    "Session memory and recovery-checks"
+                )
+            # Outermost mutation wrapper: its fence stays up after recovery-checks
+            # verifies the empty execution cgroup and clears its own fence.
+            feature_specs.append(("session-services", {"root": service_recovery_root}))
         if monitor_async_write and monitor_root is None:
             raise WorkspaceError('monitor_async_write requires monitor_root')
         if monitor_root is not None:
@@ -311,6 +323,7 @@ class WorkspaceService:
                         store=self.store,
                         executions=self.executions,
                         cgroups=self.processes.cgroups if self.processes is not None else None,
+                        prepare_execution=self._prepare_feature_execution,
                     ),
                     tuple(feature_specs),
                     factories=feature_factories,
@@ -331,6 +344,11 @@ class WorkspaceService:
         self.store.require_memory_ready(agent_id, session_id)
         if self.features is not None:
             self.features.assert_session_ready(agent_id, session_id)
+
+    def _prepare_feature_execution(self, agent_id: str, session_id: str):
+        if self.features is None:
+            raise WorkspaceError("Session features are unavailable")
+        return self.features.prepare_execution(agent_id, session_id)
 
     def close(self) -> None:
         if self.processes is not None:
@@ -353,6 +371,8 @@ class WorkspaceService:
         return value
 
     def dispatch(self, action: str, params: dict[str, Any]) -> Any:
+        if action == "network.configure" and self.service_recovery_enabled:
+            raise WorkspaceError("session service recovery requires fixed isolated networking")
         if self.features is not None and action in {
             "checkpoint.create", "checkpoint.delete", "session.rollback",
             "session.rollback_after_runtime_reset", "memory.restore",
@@ -687,6 +707,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", required=True, help="Btrfs workspace store root")
     parser.add_argument("--listen", default="127.0.0.1:8092")
     parser.add_argument("--token", default="", help="Bearer token (prefer ALLOX_WORKSPACE_TOKEN)")
+    parser.add_argument("--session-service-root", type=Path,
+                        help="enable optional Session service recovery with this private state directory")
     parser.add_argument("--session-memory", action="store_true",
                         help="Enable authenticated Session logical memory RPCs")
     parser.add_argument("--correlation-trace-root", type=Path, default=None,
@@ -947,6 +969,8 @@ def main(argv: list[str] | None = None) -> int:
     ):
         raise SystemExit("a bearer token is required when listening beyond loopback")
     token = args.token or os.environ.get("ALLOX_WORKSPACE_TOKEN", "")
+    if args.session_service_root is not None and not token:
+        raise SystemExit("--session-service-root requires ALLOX_WORKSPACE_TOKEN")
     try:
         system_effects_config = _system_effects_config_from_args(args)
     except WorkspaceError as exc:
@@ -989,6 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
         correlation_config=correlation_config,
         recovery_checks_config=({"root": args.recovery_checks_root}
                                 if args.recovery_checks_root is not None else None),
+        service_recovery_root=args.session_service_root,
         system_effects_config=system_effects_config,
     )
     server = WorkspaceHTTPServer((host, int(port_raw)), service, token)
