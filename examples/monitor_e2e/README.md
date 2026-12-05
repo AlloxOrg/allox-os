@@ -50,8 +50,7 @@ count. This test does **not** establish compatibility with a stock 6.12 kernel.
 `observer-stack.patch` and `observer-scratch.patch` preserve the recorder's event
 format/counters but move temporary socket-state storage off the nested BPF
 stack. The scratch map is per CPU, used only by non-sleeping hooks; its lifetime
-does not cross any helper that re-enters the network stack. The original object
-failed real loading with a 560-byte combined stack; inlining alone also failed.
+does not cross any helper that re-enters the network stack.
 
 ## Interpretation
 
@@ -77,8 +76,7 @@ measurement of monitoring overhead. `wall_ns_including_close` in the task covers
 the scripted action loop and its final SDK drain, but not the model request.
 The separate deterministic pairs measure the **whole** enabled monitoring
 pipeline (SDK, collector, BPF, finalization), not eBPF alone. Timing excludes
-VM/Store/DB initialization and post-hoc integrity checks. Keep original failed
-lab-model and oversized-context attempts alongside any successful fallback.
+VM/Store/DB initialization and post-hoc integrity checks.
 
 ## Lifecycle diagnostics (2026-11-15)
 
@@ -103,4 +101,4 @@ CPU affinity and safety checks, changing only the Guest diagnostic entry point.
 The normal-timer 10-pair run is the primary timing result. Native syscall times
 and kernel-stack frequencies are diagnostic evidence, not additive phase
 budgets or precise CPU percentages. All existing correctness/receipt/hash checks
-remain enabled. Full raw evidence remains in each attempt directory on 117.
+remain enabled.

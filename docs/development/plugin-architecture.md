@@ -86,34 +86,3 @@ Both modes currently support `DIRECT` managed execution only. Attribution is lim
 callers under the bound cgroup, and the host lock coordinates only cooperating Observer-enabled
 daemons. Docker/Kata need separate lifecycle and identity adapters. Use one management daemon per
 workspace root and preserve any incomplete or inconclusive evidence status without promotion.
-On 2026-09-19 the DIRECT protocol-v3 path completed a real privileged-QEMU run through automatic
-baseline creation, A/B/C capture, deferred Btrfs rollback, the 37-artifact closed set, and
-independent offline verification. The deliberately strict full-domain request ended
-`INCONCLUSIVE` and fenced the Session: verification was `VERIFIED`, but equal BPF endpoints
-lacked the separate Host-authenticated exclusive-writer contract, while raw filesystem/mount and
-initial-process identities exposed recovery-mechanism churn. This validates the fail-closed
-integration, not an all-domain `CONSISTENT_WITHIN_SCOPE` claim. A second run with
-`require_consistent=false` retained the same `INCONCLUSIVE` verdict but completed with
-`release_allowed=true` and `session_fenced=false`, validating the explicit advisory policy too.
-
-## Verification
-
-Final validation on server 117 used the last 24 online logical CPUs (`24-47`) and independently
-built four wheels. The Core wheel was inspected and contained none of the three plugin module
-names. Installing all wheels without enabling features registered their entry points but imported
-no plugin modules.
-
-Kata 6.1.62 + Bubblewrap tests:
-
-- combined process-tree/share/network suite: `53 passed`;
-- Core + share wheel only, with network/process-tree packages absent: `SHARE_ONLY_PASS`;
-- Core + network wheel only, with share/process-tree packages absent: `NETWORK_ONLY_PASS`;
-- real Qwen-Codex execution: direct egress blocked, HTTP proxy available, generic connector reached
-  `ssh.github.com:443`, captured an `SSH-2.0-*` banner, and the eBPF plugin produced a complete trace.
-
-Final remote evidence directories:
-
-- `/data/hy/Allox/plugin-refactor-20260914-v3/allox-plugin-kata-20260914T042404Z`
-- `/data/hy/Allox/plugin-refactor-20260914-v3/allox-plugin-share-only-20260914T042615Z`
-- `/data/hy/Allox/plugin-refactor-20260914-v3/allox-plugin-network-only-20260914T042648Z`
-- `/data/hy/Allox/plugin-refactor-20260914-v3/allox-qwen-network-20260914T042733Z`

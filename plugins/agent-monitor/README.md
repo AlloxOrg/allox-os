@@ -243,8 +243,7 @@ with Tracer(SessionQueueTransport(), delivery="queued", batch_size=32,
   流式 wrapper 自动处理收到的最终 usage/metrics chunk；服务端不返回则仍未知。
 - SQLite 提交仍是 WAL/FULL；默认同步有界写入，可显式开启上述异步队列，不宣称零开销。发送失败在 SDK health 暴露；collector
   不知道从未发送的事件，因此 loss rate 是 unknown 而非 0。
-  首轮 117 的毫秒级合成负载已暴露 FULL 同步落盘的高延迟；批处理/异步队列不能消除
-  必须的持久化边界，本版不应直接作为低开销生产采集器。
+  批处理和异步队列不消除必须等待的持久化边界。
   批量入口现已复用整个 envelope 的有限 JSON/64 KiB 编码校验，避免再序列化每条
   event；仍逐字段检查，并保留 FULL 提交与 durable ACK。该优化不消除物理盘提交
   延迟，也没有通过换用 tmpfs、降低同步级别或遗漏最终 flush 来制造低开销结果。
@@ -255,25 +254,12 @@ with Tracer(SessionQueueTransport(), delivery="queued", batch_size=32,
 - 本版还没有现成 LangChain callback adapter、UI、完整 eBPF
   overhead/事件丢失实验，也不涉及 rollback/权限策略改动。
 
-## 验证
+## 验证入口
 
-多 action / 时间窗口策略见 [2026-11-12 后续实测](../../docs/development/monitor-actions-20261112.md)：
-8 action / 50ms 策略的总耗时中位数从逐 action background 的 1316ms 降至 221ms，
-但允许未落盘尾部跨 action 存在，不具有原逐 action 模式的相同崩溃保证；默认不启用。
-
-collector 异步批量落盘的四场景、各 10 组结果见
-[2026-11-12 实测](../../docs/development/monitor-async-20261112.md)：连续调用的总耗时中位数降低约 30%–35%，
-但每 action 一个持久化边界的 socket 场景反而变慢约 20%；因此保持可选，不能宣称普遍加速。
-
-合并 system-effects main 后的真实 Kata、Codex/Qwen、跨 Session 身份与开销结果见
-[2026-10-30 集成实测](../../docs/development/agent-monitoring-integration-test-20261030.md)。
-其中明确区分已验证能力、仍需 SDK 埋点的范围、trace/clock 断点和不完整资源计数。
-
-在 117 的独立目录运行 `python3.10 scripts/validate_agent_monitor.py`：每个验证任务
-重新读取在线 CPU 并用 taskset 绑定最后 24 个逻辑核。输出位于 `validation-results/`。
-benchmark 是合成 CPU+等待负载，只测 SDK/SQLite 监控开销，不代表真实模型或 eBPF 开销。
-首轮结果及已验证/未验证边界见
-[2026-10-30 验证记录](../../docs/development/agent-monitoring-first-slice.md)。
+运行 [`scripts/validate_agent_monitor.py`](../../scripts/validate_agent_monitor.py) 可检查
+Core 和监控插件的独立构建、回归与合成 SDK/SQLite 开销。
+该合成负载不代表真实模型或 eBPF 开销。
+多 action / 时间窗口策略见[使用说明](../../docs/development/monitor-actions-20261112.md)。
 
 需求参考：
 [TraceLab](https://arxiv.org/html/2606.30560)、

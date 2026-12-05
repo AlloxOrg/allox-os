@@ -1,8 +1,7 @@
 # Resident Observer experiment
 
 Optional serial worker, with fresh per-run evidence and fail-closed sealing.
-This fixture extends `../monitor_e2e`, not a new workload. See
-`../../docs/development/monitor-resident-20261115.md` for results and limits.
+This fixture extends [monitor_e2e](../monitor_e2e), not a new workload.
 
 All builds, native checks, pytest and workloads run on 117 through the approved
 jump host, under `/data/hy/Allox`; each experiment/build re-reads online CPU IDs

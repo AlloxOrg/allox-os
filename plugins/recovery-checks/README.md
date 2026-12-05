@@ -122,42 +122,7 @@ SQLite FULL 提交仍在短共享锁内串行。前缀删除按 Core 返回的�
 pomset、fresh/alias 求解、Fork/Merge 安装器、provider gateway 或 Lean 证明，
 也不宣称继承其理论保证。归一化完整词检查与保守 effect frontier 是首个受限切片。
 
-## 2026-11-12 修复验证
+## 复现入口
 
-基于 `4ad25c6`，分支 `fix/recovery-safety-performance`。全部构建、测试与基准在
-117 `/data/hy/Allox/recovery-fixes-20261112` 执行，每次重读在线 CPU 并绑定末 24 核
-（本次 24–47），性能任务串行运行。338 测试通过、21 项环境相关跳过；Ruff 与
-Python 3.10/Linux Pyright standard 检查通过。Pyright 使用已有 Node 容器及显式
-typeshed 路径，没有禁用 TLS 或修改宿主机全局运行时。
-
-真实 Kata + Btrfs 上重跑原有故障用例：普通拒绝不再误封禁；无效 reset token
-不再杀 listener；不同 Session 的状态查询不等待另一 Session 的扫描；第二恢复
-实例被拒绝；前缀删除无残留基线。三轮文件/记忆联合恢复及故意记忆损坏后的
-禁令仍正确。额外用真实子进程模拟 run 表丢失：遗留 listener 被精确 cgroup 清理，
-另一 Session 进程存活。这不是一次完整的 daemon SIGKILL/重启实验。
-
-原负载各 10 组、轮换开关顺序，文件内容、权限、路径、软/硬链接及记忆的独立
-oracle 均通过。启用检查时的中位数，单位 ms：
-
-| 文件数 / 容量 | checkpoint 之前 → 修复后 | rollback 之前 → 修复后 |
-| --- | ---: | ---: |
-| 128 / 4 MiB | 33.87 → 22.61 | 57.21 → 42.16 |
-| 1024 / 4 MiB | 120.54 → 106.10 | 185.41 → 171.40 |
-| 128 / 32 MiB | 154.22 → 72.60 | 268.96 → 110.46 |
-| 1024 / 32 MiB | 259.60 → 127.91 | 401.43 → 221.67 |
-
-检查仍显著慢于不做检查。底层是 Guest tmpfs 上的 loop Btrfs、暖缓存，不代表
-物理盘性能；使用了最多 4 个 hash worker，不能当成单核 CPU 工作量减少。前后
-为同一共享主机的不同时段，未控制其他租户负载。没有新增真实 LLM/eBPF 采集。
-
-事后关联 fixture 在同一 Correlator 重复查询 1 万事件、每页 50 条的中位数约
-82.4 → 13.1 ms；首次查询仍需完整解析。SDK 只减少重复 JSON 编码，磁盘持久化
-瓶颈**没有解决**：相同微负载背景模式本轮约 203 → 225 ms/40 次小工具调用，
-同步模式约 241 → 241 ms，不能据此声称 SDK 端到端优化成功；所有事件仍已确认。
-
-[结构化对比与诊断](../../docs/development/evidence/recovery-fixes-20261112/fix-report.json)、
-[测试/构建/类型检查](../../docs/development/evidence/recovery-fixes-20261112/validation-complete.log)、
-[Guest 原始报告](../../docs/development/evidence/recovery-fixes-20261112/guest-3dx3ie8s/report.json)。
-复现入口在 `examples/recovery_fixes/`，依赖 117 上保留的基线 audit/Guest fixture，
-不是任意新服务器的一键安装器。故意注入延迟的锁测试只证明不串行等待，不能
-把其中 250 ms 当作生产环境每次请求的实际延迟。
+恢复检查和性能对照入口位于 [`examples/recovery_fixes/`](../../examples/recovery_fixes/)，
+需要匹配的基线与 Guest 环境；它们不负责安装任意新服务器的运行环境。

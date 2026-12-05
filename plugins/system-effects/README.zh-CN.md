@@ -22,9 +22,6 @@ feature／service 关闭只释放自己的 run；应用／VM 关闭时调用
 修复故障后需显式关闭并重建；变更配置、累计 4096 个 run 后也需显式重启。
 该注册表不支持 fork 后复用。这不改变现有 PARTIAL／INCOMPLETE 语义。
 
-117 实测及故障注入见
-[实验报告](../../docs/development/monitor-resident-20261115.md)。
-
 `allox-system-effects` 是 Allox Workspace Daemon 的系统效果观测插件。它在命令运行前后采集状态，并用 eBPF 记录命令进程树产生的 syscall、内核对象和进程生命周期证据。
 
 ## 它在 Allox 中怎样工作
@@ -457,13 +454,5 @@ BPF、sysctl、mount、网络和模块等快照可能覆盖宿主全局状态。
 这套接入适合在受控目标 Linux 上观察由 Allox 直接启动的合作型 Agent。它能可靠建立“事件由目标 Session cgroup 内进程直接发起”的证据，但不会推断 D-Bus、Unix socket 或其他 daemon 委托造成的因果关系，也不能防御拥有足够宿主特权、可以迁移 cgroup、卸载 Observer 或篡改证据的 workload。
 
 当前实现和仓库内测试覆盖 DIRECT 适配、协议状态机、deferred-cleanup rollback、artifact
-校验及错误路径。2026-09-19 又在真实 privileged QEMU 中完成了一次协议 v3 验证：
-自动 baseline、A/B/C、Btrfs deferred rollback、37 个闭集 artifact 和独立 recovery
-verifier 均完成，离线结果为 `VERIFIED`。由于 BPF 阴性结论没有独占合同，并且原始
-Btrfs/mount/初始进程身份在 A/C 间存在机制性变化，完整域 verdict 被如实保留为
-`INCONCLUSIVE`，`require_consistent=true` 也正确 fence 了 Session。这证明 fail-closed
-接入链路真实可运行，不等于“所有域已经一致恢复”。第二次运行设置
-`require_consistent=false`，证据仍保持 `INCONCLUSIVE`，但 run 正确以
-`release_allowed=true`、`session_fenced=false` 完成，证明该参数只改变放行策略、
-不会篡改 verdict。Docker/Kata 仍需要各自的生命周期与身份 adapter，不能把 DIRECT
-的结果外推给它们。
+校验及错误路径。`require_consistent=false` 只改变放行策略，不改变 verdict。
+Docker/Kata 仍需要各自的生命周期与身份 adapter，不能把 DIRECT 的行为外推给它们。

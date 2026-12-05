@@ -38,9 +38,7 @@ changes and the 4096-run replay-protection bound also require explicit restart.
 The registry is not usable after `fork`.
 
 This is a lifecycle optimization, not stronger event coverage. Existing
-PARTIAL / INCOMPLETE evidence boundaries remain unchanged. The 117 benchmark
-and fault-injection results are in
-[monitor-resident-20261115.md](../../docs/development/monitor-resident-20261115.md).
+PARTIAL / INCOMPLETE evidence boundaries remain unchanged.
 
 ## Current scope: compatible v2 and opt-in v3
 
@@ -387,16 +385,7 @@ artifact integrity and replay; the separate recovery verdict establishes
 whether A and C matched within the declared scope.
 
 The repository test suite covers the DIRECT adapter, protocol state machine,
-deferred-cleanup rollback, artifact checks, and error paths. A real privileged
-QEMU run on 2026-09-19 additionally completed automatic baseline creation,
-A/B/C capture, successful deferred Btrfs rollback, all 37 committed artifacts,
-and independent recovery verification (`VERIFIED`). Its full-domain verdict
-was deliberately preserved as `INCONCLUSIVE`, and `require_consistent=true`
-fenced the Session, because the BPF negative claim was unauthorised and the raw
-Btrfs/mount/process identities were not A/C-equal. This is an end-to-end
-validation of the fail-closed integration, not a claim of all-domain recovery
-consistency. A second run with `require_consistent=false` kept the same
-`INCONCLUSIVE` evidence verdict while completing with `release_allowed=true`
-and `session_fenced=false`; that option changes release policy only, exactly
-as documented. Docker and Kata still require deployment-specific lifecycle and
-identity adapters; DIRECT results must not be generalized to either mode.
+deferred-cleanup rollback, artifact checks and error paths.
+`require_consistent=false` changes release policy only, not the evidence verdict.
+Docker and Kata still require deployment-specific lifecycle and identity adapters;
+DIRECT behavior must not be generalized to either mode.

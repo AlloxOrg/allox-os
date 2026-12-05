@@ -5,11 +5,11 @@ Allox Guest kernel or BPF programs. Original SPDX headers are retained; this
 patch is also GPL-2.0-only. It is paired with the Python `resident_observer`
 adapter. An unmodified Observer does **not** support this option.
 
-The cached 117 Observer source is the tested base; the six input and output
-file hashes in `resident-v1.json` are authoritative. This is not a claim that
+The six input and output file hashes in `resident-v1.json` identify the
+required Observer base. This is not a claim that
 an arbitrary upstream checkout or another Observer release is compatible.
 The base also needs the BPF/kernel fixes described in
-`docs/development/monitor-e2e-20261114.md`; this patch does not replace them.
+[the integration fixture](../../../examples/monitor_e2e/README.md); this patch does not replace them.
 
 On a separate writable Observer source copy:
 

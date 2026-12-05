@@ -72,15 +72,3 @@ daemon 启用网络模块后，可在 Session 没有活跃执行时通过管理 
 可以绑定相同 loopback 端口，且不能通过该地址看到彼此的服务。切换模式或 daemon
 退出时会关闭已有 broker 连接并销毁 namespace。Session rollback 若终止进程树，
 相关 TCP 连接随进程关闭，但 Session 的网络策略与 namespace 本身保持不变。
-
-## 已验证边界
-
-117 上的真实 Kata + Bubblewrap + eBPF 测试覆盖：
-
-- 同一 Session 两次执行的 network namespace inode 不变；
-- 两个 Session 同时绑定 `127.0.0.1:45678`；
-- `isolated` 和 `proxy` 中直接连接外部 API 均失败；
-- 通过固定代理访问外部 HTTP 服务成功并产生 broker 审计；
-- 通用连接工具可透传任意二进制 TCP 数据，并完成真实 SSH 协议握手；
-- qwen-codex 的模型调用通过代理完成，智能体真实执行命令并写回 Session Workspace；
-- 全部受测 Agent 进程及子进程继续由 eBPF/cgroup 正确归属。

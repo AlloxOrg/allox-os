@@ -134,8 +134,5 @@ cgroup，再恢复服务；不要通过更换审计目录或关闭追踪来绕�
 - 审计保留策略和管理员解除异常 fence 的接口。
 - Guest VM 内存回滚；workspace 回滚仍是 Btrfs 语义。
 
-117 当前宿主机为旧内核，不能直接加载该 BPF 程序；真实加载必须发生在 Allox Guest
-内。测试同时覆盖隔离的 Debian 6.12 KVM Guest 与 Allox 专用 Kata 6.1.62 Guest
-（启用 tracing/BPF events）。117 上曾用 OpenSandbox 作为外部测试启动器验证完整
-Kata 链路，但 OpenSandbox 不属于 Allox OS，也不是进程追踪依赖。Agent 侧看不到
-这些内核控制面。构建、协议和 Python 回归不能替代 Guest 内核测试。
+BPF 程序应在支持相应 tracing、BPF events 与所需权限的 Allox Guest 内核中加载。
+OpenSandbox 不属于 Allox OS，也不是进程追踪依赖。构建、协议和 Python 回归不能替代 Guest 内核测试。
