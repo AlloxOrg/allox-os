@@ -115,7 +115,12 @@ also bind the active memory version if one exists.
 - **Joint rollback**: `session.rollback` restores both workspace and bound
   memory once a Session uses managed memory. An older unbound checkpoint needs
   an explicit files-only request.
-- **Files only**: pass `restore_memory: false` to `session.rollback`.
+- **Files only**: pass `restore_memory: false` to `session.rollback` to preserve the current
+  managed memory contents. The recovery-checks plugin verifies them against their
+  pre-rollback fingerprint, not against the checkpoint's memory. A memory file
+  inside `current/` is still a workspace file and rolls back with the filesystem.
+  Retained tool results are historical observations; retaining them does not
+  certify that their claims still describe the restored workspace or service.
 - **Memory only**: call `memory.restore` with an exact checkpoint ID and the
   current `expected_revision`. It does not terminate or rewind OS processes.
 

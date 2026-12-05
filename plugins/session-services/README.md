@@ -25,11 +25,16 @@ All calls are per `agent_id` and `session_id`, over the authenticated `/v1/rpc`:
   target; capturing a definition does not attest that it is already healthy.
 - `session.rollback` takes the exact checkpoint ID and `kill_processes: true`. The usual
   recovery-checks baseline and trusted `recovery.coverage` contract still apply.
-  When correcting a failed service recovery, retry a valid checkpoint through the same RPC.
+  Pass `restore_memory: false` to restore files and the service while keeping current
+  managed Session memory; the default remains a joint restore. When retrying a failed
+  preserve recovery, specify the same checkpoint and scope and `restore_memory: false`,
+  or explicitly choose `restore_memory: true` to replace memory from a valid checkpoint.
 
 The service plugin fences the Session before stopping the old service cgroup.
-Core drains ordinary execution processes, restores the workspace and memory, and
-recovery-checks verifies those layers while the ordinary execution cgroup is empty.
+Core drains ordinary execution processes and restores the workspace. Recovery-checks
+verifies the workspace and the selected memory policy while the ordinary execution
+cgroup is empty. Ordinary workspace files, including app-owned memory files, are
+not excluded from the workspace snapshot.
 The service plugin keeps its independent durable fence through the subsequent sandbox
 launch and readiness check. It requires a listener belonging to the new service cgroup,
 HTTP 200 with the configured body in the Session network namespace, and absence of

@@ -176,6 +176,18 @@ class SessionServicesFeature:
             metadata = (target or {}).get("metadata") or {}
             raw = metadata.get(META)
             prior = self._get(key, "report") or {}
+            restore_memory = params.get("restore_memory", True)
+            if type(restore_memory) is not bool:
+                raise WorkspaceError("restore_memory must be a boolean")
+            scrub_runtime = params.get("scrub_runtime", True)
+            if key in self.fences and prior.get("restore_memory", True) is False:
+                if "restore_memory" not in params:
+                    raise WorkspaceError("pending service recovery requires an explicit restore_memory policy")
+                if not restore_memory and (prior.get("checkpoint_id") != cp
+                                           or prior.get("scrub_runtime", True) != scrub_runtime):
+                    raise WorkspaceError("preserve retry must match the pending service recovery target and scope")
+            elif key in self.fences and not restore_memory:
+                raise WorkspaceError("cannot preserve memory across a different unfinished service recovery")
             if current is None and raw is None and key not in self.fences:
                 return operation()
             if target is None or META not in metadata or action != "session.rollback":
@@ -190,6 +202,7 @@ class SessionServicesFeature:
                 old_ports.discard(target_plan["port"])
             self.owner.key, self.owner.started = key, False
             self.owner.report = {"status": "restoring", "checkpoint_id": cp,
+                                 "restore_memory": restore_memory, "scrub_runtime": scrub_runtime,
                                  "old_ports_absent": sorted(old_ports)}
             try:
                 result = operation()
@@ -206,6 +219,8 @@ class SessionServicesFeature:
                     ready = self.runtime.start(key, target_plan, old_ports)
                     report = {"status": "ready", "checkpoint_id": cp, "old_service_drained": True,
                               **ready}
+                report["restore_memory"] = restore_memory
+                report["scrub_runtime"] = scrub_runtime
                 self._report(key, report, set_plan=True, plan=target_plan)
                 result["service_recovery"] = report
                 return result

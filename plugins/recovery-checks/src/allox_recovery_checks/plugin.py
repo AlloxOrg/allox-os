@@ -176,6 +176,33 @@ class RecoveryChecksFeature:
             "committed": {k: v for k, v in effects.items() if v["state"] == "committed"},
         }, cp)
 
+    def _memory_evidence(self, key):
+        state = self.store.memory_read(*key)
+        return {
+            "memory_version": state["memory_version"],
+            "memory_state_sha256": snapshot(*key, state["state"])[1],
+            "memory_revision": state["memory_revision"],
+        }
+
+    def _preserve_expectation(self, key, previous=None):
+        current = self._memory_evidence(key)
+        if previous is not None:
+            # A retry must not re-baseline a corrupt result as the new preserved memory.
+            if (current["memory_version"] != previous.get("memory_version")
+                    or current["memory_state_sha256"] != previous.get("memory_state_sha256")
+                    or current["memory_revision"] not in (
+                        previous.get("memory_revision_before"), previous.get("memory_revision"),
+                    )):
+                raise WorkspaceError("preserved memory differs from the pending rollback baseline")
+        revision = current["memory_revision"]
+        return {
+            **current,
+            "memory_revision_before": revision,
+            # The generation advances even when the content is kept. Old writes
+            # prepared against the previous filesystem generation must not win.
+            "memory_revision": revision + int(current["memory_version"] is not None),
+        }
+
     @staticmethod
     def _expected(baseline, scrub_runtime):
         # v1 baselines remain readable, but new rows store the tree only once.
@@ -192,19 +219,38 @@ class RecoveryChecksFeature:
                 else "CONSISTENT_WITHIN_SCOPE", "basis": "SESSION_CGROUP_EMPTY",
                 "restores_checkpoint_processes": False}
 
-    def _verify(self, key, checkpoint_id, *, scrub_runtime):
+    def _verify(self, key, checkpoint_id, *, scrub_runtime,
+                restore_memory=True, preserved_memory=None):
         baseline = self._baseline(key, checkpoint_id)
         files = compare(self._expected(baseline, scrub_runtime),
                         tree_manifest(self.store.current(*key), executor=self._hash_pool))
-        memory = self.store.memory_read(*key)
-        memory_ok = (memory["memory_version"] == baseline["memory_version"]
-                     and snapshot(key[0], key[1], memory["state"])[1] == baseline["memory_state_sha256"])
+        memory = self._memory_evidence(key)
+        if restore_memory:
+            memory_ok = (memory["memory_version"] == baseline["memory_version"]
+                         and memory["memory_state_sha256"] == baseline["memory_state_sha256"])
+            memory_check = {
+                "status": "CONSISTENT_WITHIN_SCOPE" if memory_ok else "INCONSISTENT_WITHIN_SCOPE",
+                "policy": "restore",
+                "basis": "CHECKPOINT_MEMORY",
+            }
+        elif preserved_memory is None:
+            memory_check = {"status": "INCONCLUSIVE", "policy": "preserve",
+                            "reason": "missing pre-rollback memory assertion"}
+        else:
+            memory_ok = all(memory[field] == preserved_memory.get(field) for field in memory)
+            memory_check = {
+                "status": "CONSISTENT_WITHIN_SCOPE" if memory_ok else "INCONSISTENT_WITHIN_SCOPE",
+                "policy": "preserve",
+                "basis": "PRE_ROLLBACK_MEMORY",
+                "memory_revision_before": preserved_memory.get("memory_revision_before"),
+                "expected_memory_revision": preserved_memory.get("memory_revision"),
+                "actual_memory_revision": memory["memory_revision"],
+            }
         bound = self.store.describe(*key)["checkpoint_head"] == checkpoint_id
         checks = {"checkpoint_binding": {"status": "CONSISTENT_WITHIN_SCOPE" if bound
                                          else "INCONSISTENT_WITHIN_SCOPE"},
                   "filesystem": files,
-                  "memory": {"status": "CONSISTENT_WITHIN_SCOPE" if memory_ok
-                             else "INCONSISTENT_WITHIN_SCOPE"},
+                  "memory": memory_check,
                   "runtime_reset": self._runtime(key),
                   "semantic": self._semantic(key, baseline)}
         expected = self._expected(baseline, scrub_runtime)
@@ -231,17 +277,32 @@ class RecoveryChecksFeature:
                validate_id("session", params.get("session_id")))
         with self._session_lock(key), self._reserve(action, key):
             if action == "memory.restore":
-                raise WorkspaceError("recovery-checks v1 requires joint session.rollback, not memory.restore")
+                raise WorkspaceError("recovery-checks requires session.rollback, not memory.restore")
             rollback = action.startswith("session.rollback")
+            previous_preserve = None
             if not rollback:
                 self._ready(key)
             if rollback:
                 cp = validate_id("checkpoint", params.get("checkpoint_id"))
                 if type(params.get("scrub_runtime", True)) is not bool:
                     raise WorkspaceError("scrub_runtime must be a boolean")
-                if params.get("num_ancestors") is not None or params.get("restore_memory", True) is not True:
-                    raise WorkspaceError("recovery-checks requires an exact joint checkpoint target")
+                if params.get("num_ancestors") is not None:
+                    raise WorkspaceError("recovery-checks requires an exact checkpoint target")
+                restore_memory = params.get("restore_memory", True)
+                if type(restore_memory) is not bool:
+                    raise WorkspaceError("restore_memory must be a boolean")
                 baseline = self._baseline(key, cp)
+                pending = self._get(key, "fence")
+                if pending and pending.get("restore_memory", True) is False:
+                    if "restore_memory" not in params:
+                        raise WorkspaceError("pending preserve rollback requires an explicit restore_memory policy")
+                    if not restore_memory:
+                        previous_preserve = pending.get("preserved_memory")
+                        if (previous_preserve is None or pending["checkpoint_id"] != cp
+                                or pending.get("scrub_runtime", True) != params.get("scrub_runtime", True)):
+                            raise WorkspaceError("preserve retry must match the pending rollback target and scope")
+                elif pending and not restore_memory:
+                    raise WorkspaceError("cannot preserve memory across a different unfinished recovery")
                 semantic = self._semantic(key, baseline)
                 if semantic["status"] != "CONSISTENT_WITHIN_SCOPE":
                     raise WorkspaceError("semantic rollback rejected: " + semantic["reason"])
@@ -253,6 +314,11 @@ class RecoveryChecksFeature:
                                        scrub_runtime=params.get("scrub_runtime", True), executor=self._hash_pool)
                 if compare(expected, actual)["status"] != "CONSISTENT_WITHIN_SCOPE":
                     raise WorkspaceError("checkpoint assertion baseline no longer matches snapshot")
+                if not restore_memory:
+                    # Reject damaged retained state before touching services or files.
+                    # The authoritative expectation is sampled again inside the
+                    # attested Core mutation boundary.
+                    self._preserve_expectation(key, previous_preserve)
             else:
                 cp = params.get("checkpoint_id")
                 if any(x["state"] == "pending" for x in self._effects(key).values()):
@@ -263,6 +329,7 @@ class RecoveryChecksFeature:
             self._reserved.add(key)
             self.local.owner = key
             self.local.started = False
+            self.local.previous_preserve = previous_preserve
             try:
                 result = operation()
                 if not self.local.started:
@@ -271,7 +338,12 @@ class RecoveryChecksFeature:
                 if action == "checkpoint.create":
                     self._capture(key, result)
                 elif rollback:
-                    report = self._verify(key, cp, scrub_runtime=params.get("scrub_runtime", True))
+                    fence = self._get(key, "fence")
+                    report = self._verify(
+                        key, cp, scrub_runtime=fence["scrub_runtime"],
+                        restore_memory=fence.get("restore_memory", True),
+                        preserved_memory=fence.get("preserved_memory"),
+                    )
                     if report["status"] != "CONSISTENT_WITHIN_SCOPE":
                         raise WorkspaceError("restore verification failed; session remains fenced")
                     result["recovery_checks"] = report
@@ -286,6 +358,7 @@ class RecoveryChecksFeature:
                 # error. Only an ephemeral pre-validation reservation expires.
                 self._reserved.discard(key)
                 self.local.owner = None
+                self.local.previous_preserve = None
 
     def mutation_started(self, action, params):
         key = (params.get("agent_id"), params.get("session_id"))
@@ -293,8 +366,13 @@ class RecoveryChecksFeature:
             return
         if self.local.started:
             return
-        self._put(key, "fence", {"action": action, "checkpoint_id": params.get("checkpoint_id"),
-                                 "scrub_runtime": params.get("scrub_runtime", True)})
+        fence = {"action": action, "checkpoint_id": params.get("checkpoint_id"),
+                 "scrub_runtime": params.get("scrub_runtime", True)}
+        if action.startswith("session.rollback"):
+            fence["restore_memory"] = params.get("restore_memory", True)
+            if not fence["restore_memory"]:
+                fence["preserved_memory"] = self._preserve_expectation(key, self.local.previous_preserve)
+        self._put(key, "fence", fence)
         if action.startswith("session.rollback"):
             self._put(key, "report", {"checkpoint_id": params.get("checkpoint_id"), "status": "INCONCLUSIVE",
                                       "phase": "AWAITING_POST_RESTORE_VERIFICATION"})
@@ -350,6 +428,8 @@ class RecoveryChecksFeature:
                 return {"recorded": True, "state": effects[identity]["state"],
                         "authorizes_effects": False}
             if action == "recovery.verify":
+                if {"checkpoint_id", "restore_memory", "scrub_runtime", "num_ancestors"} & params.keys():
+                    raise WorkspaceError("recovery.verify only checks the saved rollback target and policy")
                 fence = self._get(key, "fence")
                 if not fence or not fence["action"].startswith("session.rollback"):
                     raise WorkspaceError("only an interrupted rollback can be reverified")
@@ -357,8 +437,11 @@ class RecoveryChecksFeature:
                 try:
                     with self.context.executions.mutation(*key):
                         # Reverification never clears a fence from a different target.
-                        report = self._verify(key, fence["checkpoint_id"],
-                                              scrub_runtime=fence.get("scrub_runtime", True))
+                        report = self._verify(
+                            key, fence["checkpoint_id"], scrub_runtime=fence.get("scrub_runtime", True),
+                            restore_memory=fence.get("restore_memory", True),
+                            preserved_memory=fence.get("preserved_memory"),
+                        )
                         if report["status"] == "CONSISTENT_WITHIN_SCOPE":
                             self._clear(key)
                         return report

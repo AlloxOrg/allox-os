@@ -107,14 +107,15 @@ def prepare(service):
                fingerprint=hashlib.sha256(b"test").hexdigest())
 
 
-def test_external_effect_survives_and_blocks_unsafe_rollback(service):
+@pytest.mark.parametrize("restore_memory", [True, False])
+def test_external_effect_survives_and_blocks_unsafe_rollback(service, restore_memory):
     work = baseline(service)
     prepare(service)
     with pytest.raises(WorkspaceError, match="uncertain"):
-        rpc(service, "session.rollback", checkpoint_id="c0")
+        rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=restore_memory)
     rpc(service, "recovery.effect.settle", operation_id="payment-1", outcome="committed")
     with pytest.raises(WorkspaceError, match="committed external"):
-        rpc(service, "session.rollback", checkpoint_id="c0")
+        rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=restore_memory)
     assert (work / "f").read_text() == "after"
     assert prepare(service)["dispatch_new"] is False
     with pytest.raises(WorkspaceError, match="different effect"):
@@ -215,9 +216,10 @@ def test_no_new_lease_during_verification_without_deadlock(service, monkeypatch)
         assert future.result(timeout=3)["recovery_checks"]["status"] == "CONSISTENT_WITHIN_SCOPE"
 
 
-@pytest.mark.parametrize("params", [{"restore_memory": False}, {"num_ancestors": 1},
-                                   {"checkpoint_id": "c"}])
-def test_no_partial_scope_or_prefix_bypass(service, params):
+@pytest.mark.parametrize("params", [{"restore_memory": "false"}, {"restore_memory": 0},
+                                   {"num_ancestors": 1}, {"checkpoint_id": "c"},
+                                   {"checkpoint_id": "c", "restore_memory": False}])
+def test_exact_target_and_explicit_boolean_required(service, params):
     baseline(service)
     with pytest.raises(WorkspaceError):
         rpc(service, "session.rollback", **{"checkpoint_id": "c0", **params})
@@ -225,7 +227,7 @@ def test_no_partial_scope_or_prefix_bypass(service, params):
 
 def test_memory_only_and_unauthenticated_management_rejected(service):
     baseline(service)
-    with pytest.raises(WorkspaceError, match="joint"):
+    with pytest.raises(WorkspaceError, match="not memory.restore"):
         rpc(service, "memory.restore", checkpoint_id="c0")
     with pytest.raises(WorkspaceError, match="authenticated"):
         WorkspaceHTTPServer(("127.0.0.1", 0), service, "")
@@ -332,6 +334,150 @@ def test_memory_divergence_is_not_hidden_by_correct_files(service, monkeypatch):
     checks = rpc(service, "recovery.status")["report"]["checks"]
     assert checks["filesystem"]["status"] == "CONSISTENT_WITHIN_SCOPE"
     assert checks["memory"]["status"] == "INCONSISTENT_WITHIN_SCOPE"
+
+
+def write_branch_memory(service):
+    memory = rpc(service, "memory.read")
+    state = empty_state()
+    state["summary"] = "keep the trial results"
+    state["tool_results"] = [{"status": "trial-complete"}]
+    result = rpc(service, "memory.write", state=state, expected_revision=memory["memory_revision"])
+    return {**result, "state": state}
+
+
+def test_verified_files_only_restore_keeps_managed_memory_and_rejects_stale_writes(service):
+    work = baseline(service)
+    preserved = write_branch_memory(service)
+    result = rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=False)
+    memory = rpc(service, "memory.read")
+    assert result["memory_restored"] is False
+    assert result["recovery_checks"]["status"] == "CONSISTENT_WITHIN_SCOPE"
+    assert result["recovery_checks"]["checks"]["memory"]["basis"] == "PRE_ROLLBACK_MEMORY"
+    assert (work / "f").read_text() == "before"
+    assert memory == {**preserved, "memory_revision": preserved["memory_revision"] + 1}
+    assert rpc(service, "recovery.status")["fence"] is None
+    with pytest.raises(WorkspaceError, match="revision conflict"):
+        rpc(service, "memory.write", state=preserved["state"],
+            expected_revision=preserved["memory_revision"])
+
+
+def test_nested_memory_read_keeps_outer_session_flock(service, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    baseline(service)
+    lock_path = service.store.root / ".allox" / "locks" / "a" / "s.lock"
+    flock = fcntl.flock
+    held = []
+
+    def reject_duplicate_blocking_lock(fd, op):
+        if op == fcntl.LOCK_EX:
+            assert not held, "nested Session read must not open a second exclusive flock"
+            held.append(fd)
+        elif op == fcntl.LOCK_UN:
+            assert held.pop() == fd
+        return flock(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", reject_duplicate_blocking_lock)
+    with service.store._session_lock("a", "s"):
+        service.store.memory_read("a", "s")
+        with lock_path.open("a+b") as second:
+            with pytest.raises(BlockingIOError):
+                flock(second.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert held == []
+
+
+@pytest.mark.parametrize("initialize_memory", [False, True])
+def test_preserve_can_restore_a_pre_memory_checkpoint(service, initialize_memory):
+    rpc(service, "session.create")
+    rpc(service, "recovery.coverage", adapter_id="test-adapter", complete=True)
+    work = service.store.current("a", "s")
+    (work / "notes.md").write_text("old ordinary file")
+    rpc(service, "checkpoint.create", checkpoint_id="legacy")
+    (work / "notes.md").write_text("new ordinary file")
+    preserved = write_branch_memory(service) if initialize_memory else rpc(service, "memory.read")
+    result = rpc(service, "session.rollback", checkpoint_id="legacy", restore_memory=False)
+    assert result["recovery_checks"]["status"] == "CONSISTENT_WITHIN_SCOPE"
+    assert (work / "notes.md").read_text() == "old ordinary file"
+    assert rpc(service, "memory.read") == {
+        **preserved, "memory_revision": preserved["memory_revision"] + int(initialize_memory),
+    }
+
+
+@pytest.mark.parametrize("same_bytes", [False, True])
+def test_bad_preserve_cannot_be_rebased_or_silently_overwritten(service, monkeypatch, same_bytes):
+    work = baseline(service)
+    preserved = write_branch_memory(service)
+    original = service.store.rollback
+
+    def mutate_after_restore(*args, **kwargs):
+        result = original(*args, **kwargs)
+        current = service.store.memory_read("a", "s")
+        state = current["state"] if same_bytes else empty_state()
+        service.store.memory_write("a", "s", state, expected_revision=current["memory_revision"])
+        return result
+
+    monkeypatch.setattr(service.store, "rollback", mutate_after_restore)
+    with pytest.raises(WorkspaceError, match="verification failed"):
+        rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=False)
+    monkeypatch.setattr(service.store, "rollback", original)
+    assert (work / "f").read_text() == "before"
+    fence = rpc(service, "recovery.status")["fence"]
+    assert fence["preserved_memory"]["memory_version"] == preserved["memory_version"]
+    report = rpc(service, "recovery.verify")
+    assert report["checks"]["filesystem"]["status"] == "CONSISTENT_WITHIN_SCOPE"
+    assert report["checks"]["memory"]["status"] == "INCONSISTENT_WITHIN_SCOPE"
+    with pytest.raises(WorkspaceError, match="fenced"):
+        rpc(service, "memory.write", state=empty_state(), expected_revision=4)
+    with pytest.raises(WorkspaceError, match="only checks"):
+        rpc(service, "recovery.verify", restore_memory=True)
+    with pytest.raises(WorkspaceError, match="pending rollback baseline"):
+        rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=False)
+    with pytest.raises(WorkspaceError, match="explicit restore_memory"):
+        rpc(service, "session.rollback", checkpoint_id="c0")
+    assert rpc(service, "recovery.status")["fence"] == fence
+    # A manager may explicitly choose a joint restore, never implicit memory loss.
+    rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=True)
+    assert rpc(service, "memory.read")["state"]["summary"] == "before"
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_preserve_fence_recovers_across_restart(tmp_path, monkeypatch, committed):
+    service = make_service(tmp_path)
+    try:
+        work = baseline(service)
+        # The empty execution and correct file/head alone do not prove a new
+        # rollback committed when memory must advance its revision.
+        (work / "f").write_text("before")
+        preserved = write_branch_memory(service)
+        original = service.store.rollback
+
+        def interrupted(*args, **kwargs):
+            if committed:
+                original(*args, **kwargs)
+            else:
+                kwargs["before_change"]()
+            raise RuntimeError("injected interruption")
+
+        monkeypatch.setattr(service.store, "rollback", interrupted)
+        with pytest.raises(RuntimeError, match="injected"):
+            rpc(service, "session.rollback", checkpoint_id="c0", restore_memory=False)
+    finally:
+        service.close()
+    fresh = make_service(tmp_path)
+    try:
+        with pytest.raises(WorkspaceError, match="fenced"):
+            rpc(fresh, "execution.acquire")
+        report = rpc(fresh, "recovery.verify")
+        if committed:
+            assert report["status"] == "CONSISTENT_WITHIN_SCOPE"
+        else:
+            assert report["checks"]["memory"]["status"] == "INCONSISTENT_WITHIN_SCOPE"
+            rpc(fresh, "session.rollback", checkpoint_id="c0", restore_memory=False)
+        assert rpc(fresh, "memory.read") == {
+            **preserved, "memory_revision": preserved["memory_revision"] + 1,
+        }
+        assert rpc(fresh, "recovery.status")["fence"] is None
+    finally:
+        fresh.close()
 
 
 def test_equal_bytes_do_not_hide_wrong_checkpoint_head(service, monkeypatch):

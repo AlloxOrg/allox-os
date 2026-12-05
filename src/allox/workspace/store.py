@@ -110,6 +110,7 @@ class WorkspaceStore:
         self.backend = backend or BtrfsBackend()
         self._thread_locks: dict[tuple[str, str], threading.RLock] = {}
         self._thread_locks_guard = threading.Lock()
+        self._held_session_locks = threading.local()
 
     def initialize(self) -> dict[str, Any]:
         self.backend.assert_root(self.root)
@@ -810,19 +811,31 @@ class WorkspaceStore:
     def _session_lock(self, agent_id: str, session_id: str) -> Iterator[None]:
         """Serialize mutations in-process and, on Linux, across daemon processes."""
         lock = self._thread_lock(agent_id, session_id)
+        key = (agent_id, session_id)
         with lock:
+            held = getattr(self._held_session_locks, "keys", None)
+            if held is None:
+                held = self._held_session_locks.keys = set()
+            if key in held:
+                # Trusted mutation callbacks may read their own Session. A
+                # second open+flock would wait on our own file descriptor.
+                yield
+                return
             lock_path = self.root / ".allox" / "locks" / agent_id / f"{session_id}.lock"
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             with lock_path.open("a+b") as stream:
                 try:
                     import fcntl
                 except ImportError:  # pragma: no cover - Windows unit tests
-                    yield
-                else:
+                    fcntl = None
+                if fcntl is not None:
                     fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-                    try:
-                        yield
-                    finally:
+                held.add(key)
+                try:
+                    yield
+                finally:
+                    held.remove(key)
+                    if fcntl is not None:
                         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
     def create_agent(self, agent_id: str, *, origin: str = "unknown") -> dict[str, Any]:

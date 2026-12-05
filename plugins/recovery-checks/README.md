@@ -53,19 +53,23 @@ WAL + synchronous=FULL；同一 store 与 evidence root 均只允许一个活动
   相同 ID 换指纹被拒绝。ID 在 Agent/Session 内唯一，适配器对外必须使用带完整
   身份的稳定幂等 ID。这里不是网络层的 exactly-once 执行代理。
 - 原有 `checkpoint.create` 自动绑定独立断言基线，无需另一套 checkpoint API。
-- 原有 `session.rollback` 要求完整 checkpoint ID，联合恢复文件与记忆；
+- 原有 `session.rollback` 要求完整 checkpoint ID；默认联合恢复文件与记忆，
+  显式传 `restore_memory: false` 则只恢复工作区、保留当前受管记忆。
   配置进程服务时必须显式传 `kill_processes=true`。
   先确认副作用/快照基线，再允许 Core 杀进程和恢复，最后验证、解除禁令。
   在 checkpoint 后新增 committed effect 会被保守拒绝，不会尝试假装撤销外部服务。
 - `recovery.status`：查询 fence、最新报告与适配器覆盖声明。
-- `recovery.verify`：仅重新校验已中断回退的原目标；只有一致才解除 fence。
-  也可重试一个已有基线的 guarded rollback。不存在“直接清空禁令即验证通过”的接口。
+- `recovery.verify`：仅按持久化记录重新校验已中断回退的原目标和记忆策略；
+  只有一致才解除本插件的 fence。保留模式中断后，重试须显式选
+  `restore_memory: false` 且沿用原目标与范围，不能把不一致的记忆重定为基准。
+  管理端也可显式选择 `restore_memory: true`，但这将覆盖当前受管记忆。
+  不存在“直接清空禁令即验证通过”的接口。
 - `recovery.admit`：`outcomes` 为 outcome → 完整词列表 → occurrence ID 列表，
   `allowed` 为策略最大词列表。最多 16 outcomes、每 outcome 16 词、词长 8、
   256 个策略词。输入须完整且已经规范化；不解析任意 Agent 代码或推导真实因果图。
 
-`memory.restore` 的单独回退、checkpoint 前缀/祖先解析、files-only 回退在本插件
-v1 下拒绝，避免绕过联合断言。未启用插件时原功能保持不变。
+`memory.restore` 的单独回退与 checkpoint 前缀/祖先解析仍在本插件 v1 下拒绝。
+未启用插件时原功能保持不变。
 v1 不与 system-effects 的内部 A/B/C 自动回退同时启用，避免产生未经过本插件
 准入的第二条回退路径；可与 agent-monitor/trace-correlation 共存。
 
@@ -74,6 +78,11 @@ v1 不与 system-effects 的内部 A/B/C 自动回退同时启用，避免产生
 报告只有 `CONSISTENT_WITHIN_SCOPE` / `INCONSISTENT_WITHIN_SCOPE` / `INCONCLUSIVE`。
 没有进程服务时 runtime_reset 为 NOT_CHECKED，报告 scope 不含该项。
 
+- 保留记忆时，在 Core 开始改动前把当前记忆版本、内容摘要和预期修订号写入持久化
+  fence，校验时不与旧 checkpoint 的记忆比较。已有受管记忆的修订号仍递增，
+  使回退前准备的写入失效。报告记录 `checks.memory.policy`，不暴露记忆内容。
+  保留的只是适配器通过 `memory.*` 管理的 Session 状态；工作区中的普通记忆文件
+  仍跟随快照，外部会话、Agent 进程中的状态及外部服务不在本保证内。
 - runtime 采用 **reset-not-resume**：旧 Session cgroup 必须为空，不是恢复
   checkpoint 时刻的堆、FD、监听服务或进程执行点。
 - `scrub_runtime=true` 仅将 `.allox-tmp` 的 socket/FIFO 节点从期望文件树去除，

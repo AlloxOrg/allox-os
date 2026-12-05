@@ -75,14 +75,14 @@ def main():
     def define(port, body, session=target, *, argv=None):
         return rpc("service.configure", session, definition={
             "argv": argv or [sys.executable, "-B", "/workspace/web.py"],
-            "port": port, "body": body, "timeout": 3,
+            "port": port, "body": body, "timeout": 15,
         })
 
     def config(port, body, session=target):
         (work(session) / "web.json").write_text(json.dumps({"port": port, "body": body}))
 
     def poll_process(run_id, session):
-        for _ in range(250):
+        for _ in range(750):
             state = rpc("process.get", session, run_id=run_id)
             if state.get("root_exit_code") is not None and not service.processes.cgroups.populated("agent", session):
                 return state
@@ -106,7 +106,7 @@ def main():
         argv = [sys.executable, "-c", PROBE, str(port), body]
         if absent is not None:
             argv.append(str(absent))
-        run = rpc("process.start", session, argv=argv, timeout=5)
+        run = rpc("process.start", session, argv=argv, timeout=15)
         assert poll_process(run["run_id"], session)["root_exit_code"] == 0
         await_release(session)
 
@@ -134,14 +134,19 @@ def main():
             (work(session) / "web.py").write_text(SERVER)
             config(8080, body, session)
             define(8080, body, session)
+        before_memory = {"messages": [], "summary": "baseline",
+                         "task_state": {}, "tool_results": []}
+        trial_memory = {**before_memory, "summary": "kept trial experience",
+                        "tool_results": [{"observed_port": 9090, "historical": True}]}
+        control_memory = {**before_memory, "summary": "control memory"}
+        rpc("memory.write", control, state=control_memory, expected_revision=0)
         original = rpc("service.start")
         control_start = rpc("service.start", control)
         control_fd = pidfd(control_start["listener_pids"][0])
         healthy(8080, "target-v1")
         healthy(8080, "unrelated", control)
-        rpc("checkpoint.create", checkpoint_id="c01", memory_state={
-            "messages": [], "summary": "", "task_state": {}, "tool_results": [],
-        }, expected_memory_revision=0)
+        rpc("checkpoint.create", checkpoint_id="c01", memory_state=before_memory,
+            expected_memory_revision=0)
 
         # A real broken service definition makes a genuine launch fail (exit 1).
         define(8080, "target-v1", argv=[sys.executable, "-c", "raise SystemExit(1)"])
@@ -150,7 +155,7 @@ def main():
             sys.executable, "-c",
             "from pathlib import Path; Path('/workspace/web.json').write_text("
             "'{\"port\": 9090, \"body\": \"discarded\"}')",
-        ], timeout=5)
+        ], timeout=15)
         assert poll_process(edit["run_id"], target)["root_exit_code"] == 0
         # Wait for the command finalizer to release its lease before restarting.
         await_release(target)
@@ -158,6 +163,8 @@ def main():
         bad = rpc("service.start")
         bad_fd = pidfd(bad["listener_pids"][0])
         healthy(9090, "discarded")
+        print("SERVICE_FIXTURE 8080 and 9090 validated before rollback", flush=True)
+        preserved = rpc("memory.write", state=trial_memory, expected_revision=1)
 
         # Try an Agent process from another thread just after file verification,
         # while the separate service readiness fence must still be in force.
@@ -165,27 +172,48 @@ def main():
         start = plugin.runtime.start
         checked_gap = []
 
+        def memory_write_denied():
+            try:
+                rpc("memory.write", state=before_memory, expected_revision=3)
+            except WorkspaceError as exc:
+                assert "service recovery" in str(exc) and "fenced" in str(exc), str(exc)
+            else:
+                raise AssertionError("Memory write admitted before service readiness")
+
         def guarded_start(*args):
             with ThreadPoolExecutor(max_workers=1) as executor:
-                executor.submit(denied).result(5)
+                executor.submit(denied).result(10)
+                executor.submit(memory_write_denied).result(10)
             checked_gap.append(True)
             return start(*args)
 
         plugin.runtime.start = guarded_start
-        result = rpc("session.rollback", checkpoint_id="c01", kill_processes=True)
+        result = rpc("session.rollback", checkpoint_id="c01", kill_processes=True, restore_memory=False)
         recovered = result["service_recovery"]
         plugin.runtime.start = start
         assert checked_gap and recovered["port"] == 8080 and recovered["old_ports_absent"] == [9090]
         assert exited(bad_fd)
         assert json.loads((work() / "web.json").read_text())["port"] == 8080
+        assert result["memory_restored"] is False
+        memory_check = result["recovery_checks"]["checks"]["memory"]
+        assert memory_check["policy"] == "preserve"
+        assert rpc("memory.read") == {**preserved, "state": trial_memory, "memory_revision": 3}
+        assert rpc("memory.read", control)["state"] == control_memory
+        try:
+            rpc("memory.write", state=before_memory, expected_revision=2)
+        except WorkspaceError as exc:
+            assert "revision conflict" in str(exc), str(exc)
+        else:
+            raise AssertionError("Pre-rollback memory writer was not rejected")
         healthy(8080, "target-v1", absent=9090)
         healthy(8080, "unrelated", control)
         assert not exited(control_fd)
         assert rpc("service.status", control)["report"] == control_start
+        print("SERVICE_FIXTURE 8080 restored while preserving managed memory", flush=True)
 
         recovered_fd = pidfd(recovered["listener_pids"][0])
         try:
-            rpc("session.rollback", checkpoint_id="cannot-start", kill_processes=True)
+            rpc("session.rollback", checkpoint_id="cannot-start", kill_processes=True, restore_memory=False)
         except WorkspaceError as exc:
             assert "service exited before readiness (exit 1)" in str(exc), str(exc)
         else:
@@ -194,23 +222,70 @@ def main():
         failed = rpc("service.status")
         assert failed["fenced"] and failed["report"]["workspace_verified"]
         assert failed["report"]["status"] == "failed"
+        assert failed["report"]["restore_memory"] is False
+        assert store.memory_read("agent", target) == {
+            **preserved, "state": trial_memory, "memory_revision": 4,
+        }
         denied()
         healthy(8080, "unrelated", control)
         assert not exited(control_fd)
+        print("SERVICE_FIXTURE restart failure left target fenced and control healthy", flush=True)
 
         # Fail closed on daemon restart; a verified retry can un-fence just target.
         service.close()
         service = daemon()
         denied()
-        retry = rpc("session.rollback", checkpoint_id="c01", kill_processes=True)
+        try:
+            rpc("session.rollback", checkpoint_id="c01", kill_processes=True)
+        except WorkspaceError as exc:
+            assert "explicit restore_memory" in str(exc), str(exc)
+        else:
+            raise AssertionError("Implicit retry silently replaced retained memory")
+        retry = rpc("session.rollback", checkpoint_id="c01", kill_processes=True, restore_memory=True)
         assert retry["service_recovery"]["status"] == "ready"
+        assert rpc("memory.read")["state"] == before_memory
         healthy(8080, "target-v1")
+
+        # A genuine filesystem rollback followed by an injected memory write
+        # must fail before the service is restarted, even if the bytes did not change.
+        current = rpc("memory.read")
+        rpc("memory.write", state=trial_memory, expected_revision=current["memory_revision"])
+        rollback = store.rollback
+
+        def inject_stale_generation(*args, **kwargs):
+            outcome = rollback(*args, **kwargs)
+            version = store.memory_read("agent", target)
+            store.memory_write("agent", target, version["state"], expected_revision=version["memory_revision"])
+            return outcome
+
+        store.rollback = inject_stale_generation
+        try:
+            rpc("session.rollback", checkpoint_id="c01", kill_processes=True, restore_memory=False)
+        except WorkspaceError as exc:
+            assert "verification failed" in str(exc), str(exc)
+        else:
+            raise AssertionError("Unexpected memory revision was treated as preserved")
+        finally:
+            store.rollback = rollback
+        assert rpc("recovery.status")["report"]["checks"]["memory"]["status"] == "INCONSISTENT_WITHIN_SCOPE"
+        assert rpc("service.status")["launcher_pid"] is None
+        denied()
+        try:
+            rpc("session.rollback", checkpoint_id="c01", kill_processes=True, restore_memory=False)
+        except WorkspaceError as exc:
+            assert "pending rollback baseline" in str(exc), str(exc)
+        else:
+            raise AssertionError("Preserve retry rebound an unexpected memory revision")
         print("ALLOX_RECOVERY_REPORT " + json.dumps({
             "passed": True, "kernel": os.uname().release, "initial": original, "changed": bad,
             "restore": recovered, "old_9090_pid_exited": True, "blocked_before_readiness": True,
             "failed_restart": failed["report"], "agent_start_blocked": True,
             "fence_survived_daemon_restart": True, "verified_retry_unfenced": True,
             "other_session_unchanged": control_start,
+            "memory_preservation_check": memory_check, "stale_memory_write_blocked": True,
+            "memory_write_blocked_before_readiness": True, "control_memory_unchanged": True,
+            "implicit_retry_cannot_change_policy": True, "explicit_joint_restore_still_works": True,
+            "injected_memory_change_fenced": True, "retry_did_not_rebaseline": True,
         }), flush=True)
     finally:
         service.close()
